@@ -49,6 +49,10 @@ contract UpgradeProofTest is Test {
 
     uint64 constant APPROVAL = type(uint64).max;
 
+    // Store updates in order, so the prover can rebuild the tree after a stranger's update.
+    string ops;
+    uint32 rotateLow;
+
     function setUp() public {
         if (!vm.exists("prover/keys/proving.key")) vm.skip(true);
         Verifier inner = new Verifier();
@@ -182,6 +186,125 @@ contract UpgradeProofTest is Test {
         assertEq(account.implementation(), address(logic));
     }
 
+    // A stranger updates their own policy just before the owner's transaction lands.
+
+    function test_rootRace_execute() public {
+        _realSchedule();
+        vm.roll(account.pendingCitedBlock() + 65);
+        uint256 root = store.currentRoot();
+        bytes memory proof = _proveExecute(address(account), 0, policy, updateSecrets, root, account.upgradeNonce());
+        _strangerUpdates();
+        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        account.executeUpgrade(root, APPROVAL, proof, proof);
+        assertEq(account.implementation(), address(logic));
+    }
+
+    function test_rootRace_schedule() public {
+        uint256 root = store.currentRoot();
+        uint256 pendingExpiry = block.number + 200;
+        bytes memory proof = _proveSchedule(address(account), 0, policy, updateSecrets, root, 0, pendingExpiry);
+        _strangerUpdates();
+        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        account.scheduleUpgrade(address(logicV2), IPolicyVerifier(address(v2)), root, APPROVAL, pendingExpiry, proof);
+        assertFalse(account.upgradePending());
+    }
+
+    function test_rootRace_cancel() public {
+        _realSchedule();
+        uint256 root = store.currentRoot();
+        bytes32 sighash = Encoding.cancelSighash(
+            block.chainid,
+            address(account),
+            account.pendingCodeHash(),
+            address(v2),
+            account.pendingCitedBlock(),
+            account.upgradeNonce(),
+            APPROVAL
+        );
+        bytes memory proof = _provePrivate(address(account), 0, policy, updateSecrets, root, sighash, 1);
+        uint256 clean = vm.snapshotState();
+        account.cancelUpgrade(APPROVAL, proof);
+        assertFalse(account.upgradePending());
+        vm.revertToState(clean);
+
+        _strangerUpdates();
+        vm.expectRevert();
+        account.cancelUpgrade(APPROVAL, proof);
+        assertTrue(account.upgradePending());
+    }
+
+    // The replaced policy holds a valid proof for the root between schedule and rotation.
+
+    function test_replacedPolicy_rotatedAt2() public {
+        _replacedPolicy(2, AccountLogic.NotCurrentRoot.selector);
+    }
+
+    function test_replacedPolicy_rotatedAt64() public {
+        _replacedPolicy(64, AccountLogic.NotCurrentRoot.selector);
+    }
+
+    function test_replacedPolicy_rotatedAt65() public {
+        _replacedPolicy(65, AccountLogic.NotCurrentRoot.selector);
+    }
+
+    function _replacedPolicy(uint256 rotateAt, bytes4 err) internal {
+        _realSchedule();
+        uint256 cited = account.pendingCitedBlock();
+        vm.roll(cited + 1);
+        _strangerUpdates();
+        uint256 root = store.currentRoot();
+        bytes memory proof = _proveExecute(address(account), 0, policy, updateSecrets, root, account.upgradeNonce());
+        vm.roll(cited + rotateAt);
+        uint256 beforeRotation = vm.snapshotState();
+        _rotateKeys();
+        vm.roll(cited + 65);
+        if (err != bytes4(0)) vm.expectRevert(err);
+        account.executeUpgrade(root, APPROVAL, proof, proof);
+        assertEq(account.implementation() == address(logicV2), err == bytes4(0));
+
+        // Control: without the rotation, the same proof is accepted.
+        vm.revertToState(beforeRotation);
+        vm.roll(cited + 65);
+        account.executeUpgrade(root, APPROVAL, proof, proof);
+        assertEq(account.implementation(), address(logicV2));
+    }
+
+    function _realSchedule() internal {
+        uint256 root = store.currentRoot();
+        uint256 pendingExpiry = block.number + 200;
+        bytes memory proof =
+            _proveSchedule(address(account), 0, policy, updateSecrets, root, account.upgradeNonce(), pendingExpiry);
+        account.scheduleUpgrade(address(logicV2), IPolicyVerifier(address(v2)), root, APPROVAL, pendingExpiry, proof);
+    }
+
+    /// @dev The stranger has their own secret, keys and policy, and a real update proof.
+    function _strangerUpdates() internal {
+        bytes32 ownerSecret = secret;
+        bytes32 ownerKey = policyKey;
+        bytes memory ownerPolicy = policy;
+        bytes[] memory ownerPubs = _copy(pubs);
+
+        bytes[] memory keys = new bytes[](3);
+        for (uint256 i = 0; i < 3; i++) (keys[i], pubs[3 + i]) = _freshKey();
+        secret = keccak256("stranger");
+        policy = _policy(policyVerifierId);
+        policyKey = Encoding.policyKey(secret, keccak256(policy));
+        bytes32 key = policyKey;
+        bytes32 next = keccak256("stranger next");
+        bytes memory proof = _proveUpdate(
+            policy,
+            keys,
+            Encoding.senderCommitment(block.chainid, address(store)),
+            Encoding.updateSighash(block.chainid, address(store), key, 0, next),
+            bytes32(0)
+        );
+        store.set(key, next, 0, proof);
+        ops = string.concat('{"key":"', vm.toString(key), '","value":"', vm.toString(next), '"}');
+
+        (secret, policyKey, policy, pubs) = (ownerSecret, ownerKey, ownerPolicy, ownerPubs);
+        rotateLow = key < ownerKey ? 1 : 0;
+    }
+
     function proveExecuteExternal(
         address account_,
         bytes memory policy_,
@@ -209,7 +332,7 @@ contract UpgradeProofTest is Test {
             Encoding.updateSighash(block.chainid, address(store), policyKey, store.nonces(policyKey), nextCommitment);
         bytes memory proof =
             _proveUpdate(currentPolicy, currentUpdate, sender, sighash, store.policyCommitments(policyKey));
-        store.set(policyKey, nextCommitment, 0, proof);
+        store.set(policyKey, nextCommitment, rotateLow, proof);
         policy = nextPolicy;
     }
 
@@ -365,6 +488,7 @@ contract UpgradeProofTest is Test {
     }
 
     function _treeOps() internal view returns (string memory) {
+        if (bytes(ops).length != 0) return string.concat("[", ops, "]");
         bytes32 stored = store.policyCommitments(policyKey);
         if (stored == bytes32(0)) return "[]";
         return string.concat('[{"key":"', vm.toString(policyKey), '","value":"', vm.toString(stored), '"}]');
