@@ -1,0 +1,11 @@
+protocol/out/
+protocol/cache/
+protocol/broadcast/
+protocol/prover/keys/proving.key
+protocol/prover/keys/circuit.ccs
+protocol/docs/demo-measurements.json
+*.bak
+/tmp/
+*.pyc
+__pycache__/
+.DS_Store
