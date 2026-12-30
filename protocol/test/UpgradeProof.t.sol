@@ -194,9 +194,8 @@ contract UpgradeProofTest is Test {
         uint256 root = store.currentRoot();
         bytes memory proof = _proveExecute(address(account), 0, policy, updateSecrets, root, account.upgradeNonce());
         _strangerUpdates();
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
         account.executeUpgrade(root, APPROVAL, proof, proof);
-        assertEq(account.implementation(), address(logic));
+        assertEq(account.implementation(), address(logicV2));
     }
 
     function test_rootRace_schedule() public {
@@ -204,9 +203,8 @@ contract UpgradeProofTest is Test {
         uint256 pendingExpiry = block.number + 200;
         bytes memory proof = _proveSchedule(address(account), 0, policy, updateSecrets, root, 0, pendingExpiry);
         _strangerUpdates();
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
         account.scheduleUpgrade(address(logicV2), IPolicyVerifier(address(v2)), root, APPROVAL, pendingExpiry, proof);
-        assertFalse(account.upgradePending());
+        assertTrue(account.upgradePending());
     }
 
     function test_rootRace_cancel() public {
@@ -222,29 +220,24 @@ contract UpgradeProofTest is Test {
             APPROVAL
         );
         bytes memory proof = _provePrivate(address(account), 0, policy, updateSecrets, root, sighash, 1);
-        uint256 clean = vm.snapshotState();
-        account.cancelUpgrade(APPROVAL, proof);
-        assertFalse(account.upgradePending());
-        vm.revertToState(clean);
-
         _strangerUpdates();
-        vm.expectRevert();
-        account.cancelUpgrade(APPROVAL, proof);
-        assertTrue(account.upgradePending());
+        account.cancelUpgrade(root, APPROVAL, proof);
+        assertFalse(account.upgradePending());
     }
 
     // The replaced policy holds a valid proof for the root between schedule and rotation.
 
     function test_replacedPolicy_rotatedAt2() public {
-        _replacedPolicy(2, AccountLogic.NotCurrentRoot.selector);
+        _replacedPolicy(2, AccountLogic.BadRoot.selector);
     }
 
     function test_replacedPolicy_rotatedAt64() public {
-        _replacedPolicy(64, AccountLogic.NotCurrentRoot.selector);
+        _replacedPolicy(64, AccountLogic.BadRoot.selector);
     }
 
     function test_replacedPolicy_rotatedAt65() public {
-        _replacedPolicy(65, AccountLogic.NotCurrentRoot.selector);
+        // Too late: the notice window has ended, so the old policy can still execute.
+        _replacedPolicy(65, bytes4(0));
     }
 
     function _replacedPolicy(uint256 rotateAt, bytes4 err) internal {

@@ -233,7 +233,7 @@ contract UpgradeGuardTest is Test {
         store.requireRecentRoot(root);
 
         v1.bind(_executeHash(account, root, APPROVAL), 1);
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        vm.expectRevert(AccountLogic.BadRoot.selector);
         account.executeUpgrade(root, APPROVAL, hex"01", hex"01");
         assertTrue(account.upgradePending());
     }
@@ -265,10 +265,10 @@ contract UpgradeGuardTest is Test {
         bytes32 nextKey = bytes32(uint256(0xB0B));
         v1.bind(Encoding.updateSighash(block.chainid, address(store), bytes32(uint256(9)), 0, nextKey), 1);
         store.set(bytes32(uint256(9)), nextKey, 0, hex"01");
-        store.requireRecentRoot(oldRoot);
+        vm.roll(block.number + store.MAX_ROOT_AGE() + 1);
 
         v1.bind(_scheduleHash(address(account), oldRoot, account.upgradeNonce()), 1);
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        vm.expectRevert(PolicyStore.StaleRoot.selector);
         account.scheduleUpgrade(address(logic), v1, oldRoot, APPROVAL, block.number + 200, hex"01");
         assertEq(account.pendingImplementation(), address(logicV2));
     }
@@ -305,7 +305,7 @@ contract UpgradeGuardTest is Test {
             APPROVAL
         );
         v1.bind(cancelHash, 1);
-        account.cancelUpgrade(APPROVAL, hex"01");
+        account.cancelUpgrade(root, APPROVAL, hex"01");
         assertFalse(account.upgradePending());
         assertEq(account.implementation(), address(logic));
         assertEq(account.upgradeNonce(), 2);
@@ -467,13 +467,13 @@ contract UpgradeGuardTest is Test {
         store.requireRecentRoot(intermediate);
         v1.bind(_executeHash(account, intermediate, APPROVAL), 1);
         v2.bind(_executeHash(account, intermediate, APPROVAL), 1);
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        vm.expectRevert(AccountLogic.BadRoot.selector);
         account.executeUpgrade(intermediate, APPROVAL, hex"01", hex"01");
         assertTrue(account.upgradePending());
         assertEq(account.implementation(), address(logic));
         assertEq(account.upgradeNonce(), 1);
 
-        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        vm.expectRevert(PolicyStore.UnknownRoot.selector);
         account.executeUpgrade(0, APPROVAL, hex"01", hex"01");
 
         uint256 fresh = store.currentRoot();

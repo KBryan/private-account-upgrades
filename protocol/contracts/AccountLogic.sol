@@ -14,12 +14,13 @@ import {Encoding} from "./libraries/Encoding.sol";
 /// A proof under the pending verifier is only a liveness check.
 contract AccountLogic is AccountStorage {
     uint256 public constant MAX_PENDING_LIFE = 256;
+    /// @notice Blocks the owner has after a schedule to replace the policy.
+    uint256 public constant NOTICE_WINDOW = 64;
 
     error CallFailed();
     error Expired();
     error BadFee();
     error BadRoot();
-    error NotCurrentRoot();
     error NoPendingUpgrade();
     error DelayOpen();
     error PendingExpired();
@@ -110,8 +111,8 @@ contract AccountLogic is AccountStorage {
         _payFee(feeRecipient, feeAmount);
     }
 
-    /// @notice Record a pending upgrade. The cited root must be current now.
-    /// A later schedule may replace the pending record only with another current root.
+    /// @notice Record a pending upgrade. The cited root must be recent.
+    /// A policy replaced before the notice window ends cannot execute what it schedules.
     function scheduleUpgrade(
         address newImplementation,
         IPolicyVerifier newVerifier,
@@ -124,8 +125,8 @@ contract AccountLogic is AccountStorage {
         if (newImplementation == address(0) || newImplementation.code.length == 0) revert ZeroTarget();
         if (address(newVerifier) == address(0) || address(newVerifier).code.length == 0) revert ZeroTarget();
         if (newVerifier.verifierId() != verifier.verifierId()) revert VerifierIdMismatch();
-        if (root == 0 || root != store.currentRoot()) revert NotCurrentRoot();
-        if (pendingExpiry <= block.number + store.MAX_ROOT_AGE()) revert BadPendingExpiry();
+        store.requireRecentRoot(root);
+        if (pendingExpiry <= block.number + NOTICE_WINDOW) revert BadPendingExpiry();
         if (pendingExpiry > block.number + MAX_PENDING_LIFE) revert BadPendingExpiry();
 
         bytes32 codeHash = newImplementation.codehash;
@@ -156,7 +157,7 @@ contract AccountLogic is AccountStorage {
         emit UpgradeScheduled(codeHash, newImplementation, address(newVerifier), block.number, root, pendingExpiry);
     }
 
-    /// @notice Apply the pending upgrade after MAX_ROOT_AGE blocks.
+    /// @notice Apply the pending upgrade after NOTICE_WINDOW blocks.
     /// The current verifier authorizes execution at update level.
     /// If the pending verifier is different, it must also accept a proof of the
     /// same statement. That second check is liveness, not authority.
@@ -169,7 +170,7 @@ contract AccountLogic is AccountStorage {
         if (!upgradePending) revert NoPendingUpgrade();
         if (block.timestamp > approvalExpiry) revert Expired();
         if (block.number > pendingExpiryBlock) revert PendingExpired();
-        if (block.number <= pendingCitedBlock + store.MAX_ROOT_AGE()) revert DelayOpen();
+        if (block.number <= pendingCitedBlock + NOTICE_WINDOW) revert DelayOpen();
         _requireExecuteRoot(root);
         if (pendingImplementation.code.length == 0 || pendingImplementation.codehash != pendingCodeHash) {
             revert CodeHashMismatch();
@@ -203,10 +204,10 @@ contract AccountLogic is AccountStorage {
     }
 
     /// @notice Drop a pending upgrade. The current verifier checks an update-level proof.
-    function cancelUpgrade(uint64 approvalExpiry, bytes calldata proof) external onlyAccount nonReentrant {
+    function cancelUpgrade(uint256 root, uint64 approvalExpiry, bytes calldata proof) external onlyAccount nonReentrant {
         if (!upgradePending) revert NoPendingUpgrade();
         if (block.timestamp > approvalExpiry) revert Expired();
-        uint256 root = store.currentRoot();
+        store.requireRecentRoot(root);
         bytes32 sighash = Encoding.cancelSighash(
             block.chainid,
             address(this),
@@ -222,11 +223,12 @@ contract AccountLogic is AccountStorage {
         upgradeNonce += 1;
     }
 
-    /// @dev Execution requires the current root, so a replaced policy cannot
-    /// authorize an upgrade with any historical root. A failed execution leaves
-    /// the pending upgrade in place for a retry with a fresh proof.
+    /// @dev The root must be current, or recent and still current after the
+    /// notice window. Every root from before a rotation inside the window was
+    /// replaced by the end of the window, so the old policy cannot execute.
     function _requireExecuteRoot(uint256 root) internal view {
-        if (root == 0 || root != store.currentRoot()) revert NotCurrentRoot();
+        store.requireRecentRoot(root);
+        if (root != store.currentRoot() && store.replacedAt(root) <= pendingCitedBlock + NOTICE_WINDOW) revert BadRoot();
     }
 
     function _clearPending() internal {

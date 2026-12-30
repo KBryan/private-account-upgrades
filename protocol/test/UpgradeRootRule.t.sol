@@ -39,7 +39,7 @@ contract UpgradeRootRuleTest is UpgradeGuardTest {
             _stranger();
             if (_exec(r)) { done = b - s; break; }
         }
-        assertEq(done, 0);
+        assertEq(done, 65);
     }
     function test_rule_spam_schedule() public {
         bool ok;
@@ -49,7 +49,7 @@ contract UpgradeRootRuleTest is UpgradeGuardTest {
             _stranger();
             ok = _trySchedule(r);
         }
-        assertFalse(ok);
+        assertTrue(ok);
     }
     // Old policy = can prove any root from before the rotation. Try them all in every block.
     function _attack(uint256 mask, uint256 rot) internal returns (uint256 at) {
@@ -70,7 +70,7 @@ contract UpgradeRootRuleTest is UpgradeGuardTest {
         assertEq(_attack(mask, bound(rot, 0, 64)), 0);
     }
     function test_rule_rotateAfterWindow() public {
-        assertEq(_attack(2, 65), 0);
+        assertEq(_attack(2, 65), 65);
     }
     // Owner rotated; the old key still cites a pre-rotation root.
     function test_rule_oldKeyAfterRotation() public {
@@ -78,7 +78,7 @@ contract UpgradeRootRuleTest is UpgradeGuardTest {
         vm.roll(block.number + 1); _rotate();
         vm.roll(block.number + 64);
         bool ok = _trySchedule(old);
-        assertFalse(ok);
+        assertTrue(ok);
         if (ok) { uint256 s = block.number; for (uint256 d = 1; d < 200; d++) { vm.roll(s + d); assertFalse(_exec(old)); } }
     }
 }
