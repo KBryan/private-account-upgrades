@@ -62,10 +62,8 @@ The spend nonce is separate.
 Schedule requires the cited root to be current.
 
 `executeUpgrade` requires the current block to be greater than the schedule block plus 64.
-The execute root must be recent.
-It must be current now, or it must have stayed current after the schedule block.
-A root replaced in the schedule block fails that test.
-If any store write happened after the schedule block, a root born at or before the schedule cannot execute.
+The execute root must be current now.
+If the store changed after the execution proof was generated, generate a new proof against the current root.
 
 ## Verifier identifier
 

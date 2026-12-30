@@ -31,14 +31,10 @@ The regression test schedules that always-accept verifier and then replaces the 
 `MAX_ROOT_AGE` is 64 blocks on this local chain.
 Execution requires `block.number > pendingCitedBlock + MAX_ROOT_AGE`.
 
-The root rule is:
-
-- schedule only with the root that is current now
-- execute with a recent root that is current now, or that was still current after the schedule block
-
-A root replaced in the same block as the schedule does not qualify.
-If the store changed after the schedule, a root born at or before the schedule is rejected even when it is still recent.
-That extra check matters because a root replaced shortly after the schedule can still be inside the 64-block window when the delay ends.
+Both scheduling and execution require the root that is current now.
+Historical roots cannot execute an upgrade, including roots created after the schedule.
+This ensures that replacing a policy immediately removes its ability to finish a pending upgrade, even if another policy changed during the delay.
+Any store update invalidates an execution proof that was already generated. The current policy can generate a new proof and retry while the pending upgrade remains valid.
 
 A policy replaced during the delay cannot prove against a root born after the replacement.
 The pending record stays until a later valid execute, a cancel, or a later schedule that cites the current root.

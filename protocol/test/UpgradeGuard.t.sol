@@ -233,7 +233,7 @@ contract UpgradeGuardTest is Test {
         store.requireRecentRoot(root);
 
         v1.bind(_executeHash(account, root, APPROVAL), 1);
-        vm.expectRevert(AccountLogic.BadRoot.selector);
+        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
         account.executeUpgrade(root, APPROVAL, hex"01", hex"01");
         assertTrue(account.upgradePending());
     }
@@ -445,6 +445,43 @@ contract UpgradeGuardTest is Test {
         );
         sibling.spend(address(0xBEEF), 1, "", address(0), 0, expiry, root, hex"01");
         assertEq(address(0xBEEF).balance, 3);
+    }
+
+    function test_executeRejectsEverySupersededRootAndRetriesWithCurrentRoot() public {
+        _schedule(account, store.currentRoot());
+        uint256 cited = account.pendingCitedBlock();
+
+        vm.roll(cited + 1);
+        bytes32 key = bytes32(uint256(9));
+        bytes32 first = bytes32(uint256(0xB0B));
+        v1.bind(Encoding.updateSighash(block.chainid, address(store), key, 0, first), 1);
+        store.set(key, first, 0, hex"01");
+        uint256 intermediate = store.currentRoot();
+
+        vm.roll(cited + 2);
+        bytes32 second = bytes32(uint256(0xB0C));
+        v1.bind(Encoding.updateSighash(block.chainid, address(store), key, 1, second), 1);
+        store.set(key, second, 0, hex"01");
+
+        vm.roll(cited + store.MAX_ROOT_AGE() + 1);
+        store.requireRecentRoot(intermediate);
+        v1.bind(_executeHash(account, intermediate, APPROVAL), 1);
+        v2.bind(_executeHash(account, intermediate, APPROVAL), 1);
+        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        account.executeUpgrade(intermediate, APPROVAL, hex"01", hex"01");
+        assertTrue(account.upgradePending());
+        assertEq(account.implementation(), address(logic));
+        assertEq(account.upgradeNonce(), 1);
+
+        vm.expectRevert(AccountLogic.NotCurrentRoot.selector);
+        account.executeUpgrade(0, APPROVAL, hex"01", hex"01");
+
+        uint256 fresh = store.currentRoot();
+        v1.bind(_executeHash(account, fresh, APPROVAL), 1);
+        v2.bind(_executeHash(account, fresh, APPROVAL), 1);
+        account.executeUpgrade(fresh, APPROVAL, hex"01", hex"01");
+        assertEq(account.implementation(), address(logicV2));
+        assertFalse(account.upgradePending());
     }
 
     function _schedule(AccountLogic target, uint256 root) internal {

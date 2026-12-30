@@ -45,12 +45,10 @@ A public spend with this verifier is not post-quantum.
 
 Schedule accepts only the root that is current at that block.
 
-Execution accepts a recent root when either of these is true:
-
-- the root is current now
-- the root was still current after the schedule block
-
-A root replaced in the schedule block was not still current after the schedule.
+Execution accepts only the root that is current now.
+If any policy changes after an execution proof is generated, that proof is rejected.
+The pending upgrade stays in place, and the current policy can generate a new proof and retry before the pending upgrade expires.
+Spends can still use recent historical roots.
 If the store changed after the schedule, a root born at or before the schedule cannot execute, even when that root is still inside the recent window.
 
 An old policy cannot overwrite a pending schedule by citing a stale root.

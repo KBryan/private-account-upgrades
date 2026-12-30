@@ -222,17 +222,11 @@ contract AccountLogic is AccountStorage {
         upgradeNonce += 1;
     }
 
-    /// @dev The execute root must be current now, or it must have stayed current
-    /// after the schedule block. A root replaced in the schedule block does not
-    /// qualify. If the store changed after the schedule, a root born at or before
-    /// the schedule cannot execute, even if that root is still recent.
+    /// @dev Execution requires the current root, so a replaced policy cannot
+    /// authorize an upgrade with any historical root. A failed execution leaves
+    /// the pending upgrade in place for a retry with a fresh proof.
     function _requireExecuteRoot(uint256 root) internal view {
-        store.requireRecentRoot(root);
-        if (root == store.currentRoot()) return;
-        if (store.replacedAt(root) <= pendingCitedBlock) revert BadRoot();
-        if (store.lastRootChange() > pendingCitedBlock && store.rootBornAt(root) <= pendingCitedBlock) {
-            revert BadRoot();
-        }
+        if (root == 0 || root != store.currentRoot()) revert NotCurrentRoot();
     }
 
     function _clearPending() internal {
