@@ -447,6 +447,55 @@ contract UpgradeGuardTest is Test {
         assertEq(address(0xBEEF).balance, 3);
     }
 
+    /// Reproduction: passes while the bug is present.
+    /// An unrelated store update after the schedule creates a root that is newer
+    /// than the schedule but still holds the old policy. That root stays usable
+    /// for MAX_ROOT_AGE blocks after the owner replaces the policy.
+    function test_repro_rootBetweenScheduleAndReplacementIsAccepted() public {
+        (uint256 cited, uint256 oldPolicyRoot) = _scheduleUnrelatedUpdateThenReplace(2);
+        vm.roll(cited + 65);
+        _bindExecute(oldPolicyRoot);
+        account.executeUpgrade(oldPolicyRoot, APPROVAL, hex"01", hex"01");
+        assertEq(account.implementation(), address(logicV2));
+    }
+
+    /// A replacement as late as S+64 can still be bypassed through S+128.
+    function test_repro_lateReplacementLastBlock() public {
+        (uint256 cited, uint256 oldPolicyRoot) = _scheduleUnrelatedUpdateThenReplace(64);
+        vm.roll(cited + 129);
+        _bindExecute(oldPolicyRoot);
+        vm.expectRevert(PolicyStore.StaleRoot.selector);
+        account.executeUpgrade(oldPolicyRoot, APPROVAL, hex"01", hex"01");
+        vm.roll(cited + 128);
+        account.executeUpgrade(oldPolicyRoot, APPROVAL, hex"01", hex"01");
+        assertEq(account.implementation(), address(logicV2));
+    }
+
+    function _scheduleUnrelatedUpdateThenReplace(uint256 replaceAfter)
+        internal
+        returns (uint256 cited, uint256 oldPolicyRoot)
+    {
+        _schedule(account, store.currentRoot());
+        cited = account.pendingCitedBlock();
+        vm.roll(cited + 1);
+        _set(bytes32(uint256(9)), bytes32(uint256(0xB0B)), 0); // unrelated policy
+        oldPolicyRoot = store.currentRoot();
+        vm.roll(cited + replaceAfter);
+        _set(bytes32(uint256(0xA11CE)), bytes32(uint256(0xCAFE)), 1); // this account's policy
+        assertTrue(store.currentRoot() != oldPolicyRoot);
+    }
+
+    function _set(bytes32 key, bytes32 next, uint32 low) internal {
+        v1.bind(Encoding.updateSighash(block.chainid, address(store), key, store.nonces(key), next), 1);
+        store.set(key, next, low, hex"01");
+    }
+
+    function _bindExecute(uint256 root) internal {
+        bytes32 h = _executeHash(account, root, APPROVAL);
+        v1.bind(h, 1);
+        v2.bind(h, 1);
+    }
+
     function _schedule(AccountLogic target, uint256 root) internal {
         v1.bind(_scheduleHash(address(target), root, target.upgradeNonce()), 1);
         _scheduleCall(target, root);

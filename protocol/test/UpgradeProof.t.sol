@@ -182,6 +182,51 @@ contract UpgradeProofTest is Test {
         assertEq(account.implementation(), address(logic));
     }
 
+    /// Overrides the tree given to the prover when the store holds other policies.
+    string ops;
+    /// Predecessor index used when _rotateKeys inserts this policy.
+    uint32 rotateLow;
+
+    /// Reproduction: passes while the bug is present. Real proofs throughout.
+    function test_repro_replacedPolicyExecutesWithRealProof() public {
+        uint256 root = store.currentRoot();
+        bytes memory p = _proveSchedule(address(account), 0, policy, updateSecrets, root, 0, block.number + 200);
+        account.scheduleUpgrade(address(logicV2), IPolicyVerifier(address(v2)), root, APPROVAL, block.number + 200, p);
+        uint256 cited = account.pendingCitedBlock();
+
+        // Next block: someone updates an unrelated policy.
+        vm.roll(cited + 1);
+        bytes32 mainSecret = secret;
+        bytes32 mainKey = policyKey;
+        secret = keccak256("unrelated");
+        policyKey = Encoding.policyKey(secret, keccak256(policy));
+        bytes32 otherKey = policyKey;
+        bytes32 next = keccak256("unrelated next");
+        bytes32 h = Encoding.updateSighash(block.chainid, address(store), otherKey, 0, next);
+        p = _proveUpdate(policy, updateSecrets, Encoding.senderCommitment(block.chainid, address(store)), h, bytes32(0));
+        store.set(otherKey, next, 0, p);
+        secret = mainSecret;
+        policyKey = mainKey;
+        uint256 r1 = store.currentRoot();
+
+        bytes memory oldPolicy = policy;
+        bytes[] memory oldUpdate = _copy(updateSecrets);
+        ops = string.concat('[{"key":"', vm.toString(otherKey), '","value":"', vm.toString(next), '"}]');
+        bytes memory oldProof = _proveExecute(address(account), 0, oldPolicy, oldUpdate, r1, account.upgradeNonce());
+
+        // Block after that: the owner replaces the policy.
+        vm.roll(cited + 2);
+        rotateLow = otherKey < policyKey ? 1 : 0;
+        _rotateKeys();
+        assertTrue(store.policyCommitments(policyKey) != bytes32(0));
+        assertTrue(store.currentRoot() != r1);
+
+        vm.roll(cited + 65);
+        account.executeUpgrade(r1, APPROVAL, oldProof, oldProof);
+        assertEq(account.implementation(), address(logicV2));
+        assertEq(address(account.verifier()), address(v2));
+    }
+
     function proveExecuteExternal(
         address account_,
         bytes memory policy_,
@@ -209,7 +254,7 @@ contract UpgradeProofTest is Test {
             Encoding.updateSighash(block.chainid, address(store), policyKey, store.nonces(policyKey), nextCommitment);
         bytes memory proof =
             _proveUpdate(currentPolicy, currentUpdate, sender, sighash, store.policyCommitments(policyKey));
-        store.set(policyKey, nextCommitment, 0, proof);
+        store.set(policyKey, nextCommitment, rotateLow, proof);
         policy = nextPolicy;
     }
 
@@ -365,6 +410,7 @@ contract UpgradeProofTest is Test {
     }
 
     function _treeOps() internal view returns (string memory) {
+        if (bytes(ops).length != 0) return ops;
         bytes32 stored = store.policyCommitments(policyKey);
         if (stored == bytes32(0)) return "[]";
         return string.concat('[{"key":"', vm.toString(policyKey), '","value":"', vm.toString(stored), '"}]');
